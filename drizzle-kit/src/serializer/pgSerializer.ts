@@ -27,6 +27,7 @@ import type {
 	CheckConstraint,
 	Column,
 	Enum,
+	ExcludeConstraint,
 	ForeignKey,
 	Index,
 	IndexColumnType,
@@ -921,6 +922,55 @@ export const generatePgSnapshot = (
 	};
 };
 
+/**
+ * Index of the parenthesis closing the one at `open`, skipping string literals and
+ * quoted identifiers, or -1 when it isn't closed.
+ */
+function findClosingParen(text: string, open: number): number {
+	let depth = 0;
+	for (let i = open; i < text.length; i++) {
+		const char = text[i];
+		if (char === "'" || char === '"') {
+			// '' and "" escape the quote inside a literal or an identifier.
+			let j = i + 1;
+			while (j < text.length) {
+				if (text[j] === char) {
+					if (text[j + 1] === char) j += 2;
+					else break;
+				} else j++;
+			}
+			i = j;
+		} else if (char === '(') {
+			depth++;
+		} else if (char === ')') {
+			depth--;
+			if (depth === 0) return i;
+		}
+	}
+	return -1;
+}
+
+/**
+ * Expression of a CHECK constraint from pg_get_constraintdef(), which the SQL generator
+ * wraps again in CHECK (...). PostgreSQL returns `CHECK (<expr>)` followed by optional
+ * NO INHERIT / NOT VALID, where <expr> often carries its own parentheses:
+ * `CHECK ((price > 0))` gives `price > 0`, `CHECK (is_valid(code))` gives `is_valid(code)`.
+ */
+export function checkExpressionFromDefinition(definition: string): string {
+	const trimmed = definition.trim();
+	const match = /^CHECK\s*\(/i.exec(trimmed);
+	if (!match) return trimmed;
+	const open = match[0].length - 1;
+	const close = findClosingParen(trimmed, open);
+	if (close === -1) return trimmed;
+	let expression = trimmed.slice(open + 1, close).trim();
+	// Drop one pair of parentheses that wraps the whole expression.
+	if (expression.startsWith('(') && findClosingParen(expression, 0) === expression.length - 1) {
+		expression = expression.slice(1, -1).trim();
+	}
+	return expression;
+}
+
 const trimChar = (str: string, char: string) => {
 	let start = 0;
 	let end = str.length;
@@ -1227,16 +1277,29 @@ WHERE
 					const primaryKeys: Record<string, PrimaryKey> = Object.create(null);
 					const uniqueConstrains: Record<string, UniqueConstraint> = Object.create(null);
 					const checkConstraints: Record<string, CheckConstraint> = Object.create(null);
+					const excludeConstraints: Record<string, ExcludeConstraint> = Object.create(null);
 
 					const tableResponse = await getColumnsInfoQuery({ schema: tableSchema, table: tableName, db });
 
+					// Read from pg_constraint so that composite constraints keep their column order
+					// (information_schema.constraint_column_usage has no ordinal position).
 					const tableConstraints = await db.query(
-						`SELECT c.column_name, c.data_type, constraint_type, constraint_name, constraint_schema
-      FROM information_schema.table_constraints tc
-      JOIN information_schema.constraint_column_usage AS ccu USING (constraint_schema, constraint_name)
-      JOIN information_schema.columns AS c ON c.table_schema = tc.constraint_schema
-        AND tc.table_name = c.table_name AND ccu.column_name = c.column_name
-      WHERE tc.table_name = '${tableName}' and constraint_schema = '${tableSchema}';`,
+						`SELECT
+            att.attname AS column_name,
+            CASE con.contype WHEN 'p' THEN 'PRIMARY KEY' ELSE 'UNIQUE' END AS constraint_type,
+            con.conname AS constraint_name,
+            nsp.nspname AS constraint_schema,
+            pg_get_constraintdef(con.oid) ~ '^UNIQUE NULLS NOT DISTINCT' AS nulls_not_distinct
+          FROM pg_catalog.pg_constraint con
+            JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
+            JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
+            CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS cols(attnum, ord)
+            JOIN pg_catalog.pg_attribute att ON att.attrelid = con.conrelid AND att.attnum = cols.attnum
+          WHERE nsp.nspname = $1
+            AND rel.relname = $2
+            AND con.contype IN ('p', 'u')
+          ORDER BY con.conname, cols.ord;`,
+						[tableSchema, tableName],
 					);
 
 					const tableChecks = await db.query(`SELECT 
@@ -1268,6 +1331,8 @@ WHERE
 						progressCallback('columns', columnsCount, 'fetching');
 					}
 
+					// conkey[i] references confkey[i]: unnest both arrays together, in order, so that
+					// composite foreign keys keep their column pairs.
 					const tableForeignKeys = await db.query(
 						`SELECT
             con.contype AS constraint_type,
@@ -1296,17 +1361,40 @@ WHERE
             pg_catalog.pg_constraint con
             JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
             JOIN pg_catalog.pg_namespace nsp ON nsp.oid = con.connamespace
-            LEFT JOIN pg_catalog.pg_attribute att ON att.attnum = ANY (con.conkey)
+            CROSS JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS cols(attnum, fattnum, ord)
+            JOIN pg_catalog.pg_attribute att ON att.attnum = cols.attnum
               AND att.attrelid = con.conrelid
-            LEFT JOIN pg_catalog.pg_class frel ON frel.oid = con.confrelid
-            LEFT JOIN pg_catalog.pg_namespace fnsp ON fnsp.oid = frel.relnamespace
-            LEFT JOIN pg_catalog.pg_attribute fatt ON fatt.attnum = ANY (con.confkey)
+            JOIN pg_catalog.pg_class frel ON frel.oid = con.confrelid
+            JOIN pg_catalog.pg_namespace fnsp ON fnsp.oid = frel.relnamespace
+            JOIN pg_catalog.pg_attribute fatt ON fatt.attnum = cols.fattnum
               AND fatt.attrelid = con.confrelid
           WHERE
-            nsp.nspname = '${tableSchema}'
-            AND rel.relname = '${tableName}'
-            AND con.contype IN ('f');`,
+            nsp.nspname = $1
+            AND rel.relname = $2
+            AND con.contype IN ('f')
+          ORDER BY con.conname, cols.ord;`,
+						[tableSchema, tableName],
 					);
+
+					const tableExcludes = await db.query(
+						`SELECT
+            con.conname AS constraint_name,
+            pg_get_constraintdef(con.oid) AS constraint_definition
+          FROM pg_catalog.pg_constraint con
+            JOIN pg_catalog.pg_class rel ON rel.oid = con.conrelid
+            JOIN pg_catalog.pg_namespace nsp ON nsp.oid = rel.relnamespace
+          WHERE nsp.nspname = $1
+            AND rel.relname = $2
+            AND con.contype = 'x'
+          ORDER BY con.conname;`,
+						[tableSchema, tableName],
+					);
+					for (const exclude of tableExcludes) {
+						excludeConstraints[exclude.constraint_name] = {
+							name: exclude.constraint_name,
+							definition: exclude.constraint_definition,
+						};
+					}
 
 					foreignKeysCount += tableForeignKeys.length;
 					if (progressCallback) {
@@ -1337,12 +1425,6 @@ WHERE
 								onUpdate,
 							};
 						}
-
-						foreignKeysToReturn[foreignKeyName].columnsFrom = [
-							...new Set(foreignKeysToReturn[foreignKeyName].columnsFrom),
-						];
-
-						foreignKeysToReturn[foreignKeyName].columnsTo = [...new Set(foreignKeysToReturn[foreignKeyName].columnsTo)];
 					}
 
 					const uniqueConstrainsRows = tableConstraints.filter((mapRow) => mapRow.constraint_type === 'UNIQUE');
@@ -1357,7 +1439,7 @@ WHERE
 						} else {
 							uniqueConstrains[constraintName] = {
 								columns: [columnName],
-								nullsNotDistinct: false,
+								nullsNotDistinct: unqs.nulls_not_distinct === true || unqs.nulls_not_distinct === 't',
 								name: constraintName,
 							};
 						}
@@ -1370,14 +1452,11 @@ WHERE
 					for (const checks of tableChecks) {
 						// CHECK (((email)::text <> 'test@gmail.com'::text))
 						// Where (email) is column in table
-						let checkValue: string = checks.constraint_definition;
 						const constraintName: string = checks.constraint_name;
-
-						checkValue = checkValue.replace(/^CHECK\s*\(\(/, '').replace(/\)\)\s*$/, '');
 
 						checkConstraints[constraintName] = {
 							name: constraintName,
-							value: checkValue,
+							value: checkExpressionFromDefinition(checks.constraint_definition),
 						};
 					}
 
@@ -1633,6 +1712,7 @@ WHERE
 						compositePrimaryKeys: primaryKeys,
 						uniqueConstraints: uniqueConstrains,
 						checkConstraints: checkConstraints,
+						excludeConstraints,
 						policies: policiesByTable[`${tableSchema}.${tableName}`] ?? {},
 						isRLSEnabled: row.rls_enabled,
 					};

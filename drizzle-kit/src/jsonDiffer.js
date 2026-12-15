@@ -544,6 +544,24 @@ const findAlternationsInTable = (table) => {
 		}),
 	);
 
+	const addedExcludeConstraints = Object.fromEntries(
+		Object.entries(table.excludeConstraints || {}).filter((it) => {
+			return it[0].endsWith('__added');
+		}),
+	);
+
+	const deletedExcludeConstraints = Object.fromEntries(
+		Object.entries(table.excludeConstraints || {}).filter((it) => {
+			return it[0].endsWith('__deleted');
+		}),
+	);
+
+	const alteredExcludeConstraints = Object.fromEntries(
+		Object.entries(table.excludeConstraints || {}).filter((it) => {
+			return !it[0].endsWith('__deleted') && !it[0].endsWith('__added');
+		}),
+	);
+
 	const mappedAltered = altered.map((it) => alternationsInColumn(it)).filter(Boolean);
 
 	return {
@@ -568,6 +586,9 @@ const findAlternationsInTable = (table) => {
 		addedCheckConstraints,
 		deletedCheckConstraints,
 		alteredCheckConstraints,
+		addedExcludeConstraints,
+		deletedExcludeConstraints,
+		alteredExcludeConstraints,
 	};
 };
 

@@ -38,6 +38,7 @@ import {
 	JsonCreateCheckConstraint,
 	JsonCreateCompositePK,
 	JsonCreateEnumStatement,
+	JsonCreateExcludeConstraint,
 	JsonCreateFunctionStatement,
 	JsonCreateIndexStatement,
 	JsonCreateIndPolicyStatement,
@@ -55,6 +56,7 @@ import {
 	JsonCreateUniqueConstraint,
 	JsonDeleteCheckConstraint,
 	JsonDeleteCompositePK,
+	JsonDeleteExcludeConstraint,
 	JsonDeleteReferenceStatement,
 	JsonDeleteUniqueConstraint,
 	JsonDisableRLSStatement,
@@ -1211,6 +1213,34 @@ class PgAlterTableDeleteCheckConstraintConvertor extends Convertor {
 		);
 	}
 	convert(statement: JsonDeleteCheckConstraint): string {
+		const tableNameWithSchema = statement.schema
+			? `"${statement.schema}"."${statement.tableName}"`
+			: `"${statement.tableName}"`;
+
+		return `ALTER TABLE ${tableNameWithSchema} DROP CONSTRAINT "${statement.constraintName}";`;
+	}
+}
+
+class PgAlterTableAddExcludeConstraintConvertor extends Convertor {
+	can(statement: JsonCreateExcludeConstraint, dialect: Dialect): boolean {
+		return statement.type === 'create_exclude_constraint' && dialect === 'postgresql';
+	}
+	convert(statement: JsonCreateExcludeConstraint): string {
+		const unsquashed = PgSquasher.unsquashExclude(statement.data);
+
+		const tableNameWithSchema = statement.schema
+			? `"${statement.schema}"."${statement.tableName}"`
+			: `"${statement.tableName}"`;
+
+		return `ALTER TABLE ${tableNameWithSchema} ADD CONSTRAINT "${unsquashed.name}" ${unsquashed.definition};`;
+	}
+}
+
+class PgAlterTableDeleteExcludeConstraintConvertor extends Convertor {
+	can(statement: JsonDeleteExcludeConstraint, dialect: Dialect): boolean {
+		return statement.type === 'delete_exclude_constraint' && dialect === 'postgresql';
+	}
+	convert(statement: JsonDeleteExcludeConstraint): string {
 		const tableNameWithSchema = statement.schema
 			? `"${statement.schema}"."${statement.tableName}"`
 			: `"${statement.tableName}"`;
@@ -4102,6 +4132,8 @@ convertors.push(new PgAlterTableDropUniqueConstraintConvertor());
 
 convertors.push(new PgAlterTableAddCheckConstraintConvertor());
 convertors.push(new PgAlterTableDeleteCheckConstraintConvertor());
+convertors.push(new PgAlterTableAddExcludeConstraintConvertor());
+convertors.push(new PgAlterTableDeleteExcludeConstraintConvertor());
 convertors.push(new MySqlAlterTableAddCheckConstraintConvertor());
 convertors.push(new MySqlAlterTableDeleteCheckConstraintConvertor());
 

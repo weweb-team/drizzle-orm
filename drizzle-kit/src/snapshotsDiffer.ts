@@ -20,6 +20,7 @@ import {
 	JsonAlterViewStatement,
 	JsonCreateCheckConstraint,
 	JsonCreateCompositePK,
+	JsonCreateExcludeConstraint,
 	JsonCreateIndPolicyStatement,
 	JsonCreateMySqlViewStatement,
 	JsonCreatePgViewStatement,
@@ -29,6 +30,7 @@ import {
 	JsonCreateUniqueConstraint,
 	JsonDeleteCheckConstraint,
 	JsonDeleteCompositePK,
+	JsonDeleteExcludeConstraint,
 	JsonDeleteUniqueConstraint,
 	JsonDisableRLSStatement,
 	JsonDropColumnStatement,
@@ -48,6 +50,7 @@ import {
 	prepareAddCompositePrimaryKeyMySql,
 	prepareAddCompositePrimaryKeyPg,
 	prepareAddCompositePrimaryKeySqlite,
+	prepareAddExcludeConstraint,
 	prepareAddUniqueConstraintPg as prepareAddUniqueConstraint,
 	prepareAddValuesToEnumJson,
 	prepareAlterColumnsMysql,
@@ -74,6 +77,7 @@ import {
 	prepareDeleteCompositePrimaryKeyMySql,
 	prepareDeleteCompositePrimaryKeyPg,
 	prepareDeleteCompositePrimaryKeySqlite,
+	prepareDeleteExcludeConstraint,
 	prepareDeleteSchemasJson as prepareDropSchemasJson,
 	prepareDeleteUniqueConstraintPg as prepareDeleteUniqueConstraint,
 	prepareDropEnumJson,
@@ -266,6 +270,7 @@ const tableScheme = object({
 	uniqueConstraints: record(string(), string()).default({}),
 	policies: record(string(), string()).default({}),
 	checkConstraints: record(string(), string()).default({}),
+	excludeConstraints: record(string(), string()).default({}),
 	isRLSEnabled: boolean().default(false),
 }).strict();
 
@@ -333,6 +338,15 @@ export const alteredTableScheme = object({
 			__old: string(),
 		}),
 	),
+	addedExcludeConstraints: record(string(), string()).default({}),
+	deletedExcludeConstraints: record(string(), string()).default({}),
+	alteredExcludeConstraints: record(
+		string(),
+		object({
+			__new: string(),
+			__old: string(),
+		}),
+	).default({}),
 }).strict();
 
 const alteredViewCommon = object({
@@ -1274,6 +1288,8 @@ export const applyPgSnapshotsDiff = async (
 
 	const jsonDeletedCheckConstraints: JsonDeleteCheckConstraint[] = [];
 	const jsonCreatedCheckConstraints: JsonCreateCheckConstraint[] = [];
+	const jsonDeletedExcludeConstraints: JsonDeleteExcludeConstraint[] = [];
+	const jsonCreatedExcludeConstraints: JsonCreateExcludeConstraint[] = [];
 
 	for (let it of alteredTables) {
 		// This part is needed to make sure that same columns in a table are not triggered for change
@@ -1374,6 +1390,16 @@ export const applyPgSnapshotsDiff = async (
 
 		jsonCreatedCheckConstraints.push(...createCheckConstraints);
 		jsonDeletedCheckConstraints.push(...deleteCheckConstraints);
+
+		// EXCLUDE constraints can't be altered in place: drop and recreate a changed one.
+		const addedExcludes: Record<string, string> = { ...it.addedExcludeConstraints };
+		const deletedExcludes: Record<string, string> = { ...it.deletedExcludeConstraints };
+		for (const k of Object.keys(it.alteredExcludeConstraints)) {
+			addedExcludes[k] = it.alteredExcludeConstraints[k].__new;
+			deletedExcludes[k] = it.alteredExcludeConstraints[k].__old;
+		}
+		jsonCreatedExcludeConstraints.push(...prepareAddExcludeConstraint(it.name, it.schema, addedExcludes));
+		jsonDeletedExcludeConstraints.push(...prepareDeleteExcludeConstraint(it.name, it.schema, deletedExcludes));
 
 		jsonAddedCompositePKs.push(...addedCompositePKs);
 		jsonDeletedCompositePKs.push(...deletedCompositePKs);
@@ -1814,6 +1840,12 @@ export const applyPgSnapshotsDiff = async (
 	const createTables = createdTables.map((it) => {
 		return preparePgCreateTableJson(it, curFull);
 	});
+
+	for (const it of createdTables) {
+		jsonCreatedExcludeConstraints.push(
+			...prepareAddExcludeConstraint(it.name, it.schema, it.excludeConstraints ?? {}),
+		);
+	}
 
 	jsonCreatePoliciesStatements.push(...([] as JsonCreatePolicyStatement[]).concat(
 		...(createdTables.map((it) =>
@@ -2291,6 +2323,7 @@ export const applyPgSnapshotsDiff = async (
 
 	jsonStatements.push(...jsonDeletedUniqueConstraints);
 	jsonStatements.push(...jsonDeletedCheckConstraints);
+	jsonStatements.push(...jsonDeletedExcludeConstraints);
 
 	jsonStatements.push(...jsonDroppedReferencesForAlteredTables);
 
@@ -2317,6 +2350,7 @@ export const applyPgSnapshotsDiff = async (
 
 	jsonStatements.push(...jsonAddedUniqueConstraints);
 	jsonStatements.push(...jsonCreatedCheckConstraints);
+	jsonStatements.push(...jsonCreatedExcludeConstraints);
 
 	jsonStatements.push(...jsonAlteredUniqueConstraints);
 

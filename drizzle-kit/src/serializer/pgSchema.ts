@@ -237,6 +237,13 @@ const checkConstraint = object({
 	value: string(),
 }).strict();
 
+// EXCLUDE constraints only come from database introspection: `definition` is
+// pg_get_constraintdef() output, e.g. `EXCLUDE USING gist (room WITH =, during WITH &&)`.
+const excludeConstraint = object({
+	name: string(),
+	definition: string(),
+}).strict();
+
 const columnSquashed = object({
 	name: string(),
 	type: string(),
@@ -378,6 +385,7 @@ const table = object({
 	uniqueConstraints: record(string(), uniqueConstraint).default({}),
 	policies: record(string(), policy).default({}),
 	checkConstraints: record(string(), checkConstraint).default({}),
+	excludeConstraints: record(string(), excludeConstraint).optional(),
 	isRLSEnabled: boolean().default(false),
 }).strict();
 
@@ -506,6 +514,7 @@ const tableSquashed = object({
 	uniqueConstraints: record(string(), string()),
 	policies: record(string(), string()),
 	checkConstraints: record(string(), string()),
+	excludeConstraints: record(string(), string()).default({}),
 	isRLSEnabled: boolean().default(false),
 }).strict();
 
@@ -585,6 +594,7 @@ export type ViewWithOption = TypeOf<typeof viewWithOption>;
 
 export type PgKitInternals = TypeOf<typeof kitInternals>;
 export type CheckConstraint = TypeOf<typeof checkConstraint>;
+export type ExcludeConstraint = TypeOf<typeof excludeConstraint>;
 
 export type PgSchemaV1 = TypeOf<typeof pgSchemaV1>;
 export type PgSchemaV2 = TypeOf<typeof pgSchemaV2>;
@@ -797,12 +807,16 @@ export const PgSquasher = {
 		return `${check.name};${check.value}`;
 	},
 	unsquashCheck: (input: string): CheckConstraint => {
-		const [
-			name,
-			value,
-		] = input.split(';');
-
-		return { name, value };
+		// The expression itself can contain ';' (e.g. in a string literal).
+		const separator = input.indexOf(';');
+		return { name: input.slice(0, separator), value: input.slice(separator + 1) };
+	},
+	squashExclude: (exclude: ExcludeConstraint) => {
+		return `${exclude.name};${exclude.definition}`;
+	},
+	unsquashExclude: (input: string): ExcludeConstraint => {
+		const separator = input.indexOf(';');
+		return { name: input.slice(0, separator), definition: input.slice(separator + 1) };
 	},
 };
 
@@ -859,6 +873,12 @@ export const squashPgScheme = (
 					return PgSquasher.squashCheck(check);
 				},
 			);
+			const squashedExcludeConstraints = mapValues(
+				it[1].excludeConstraints ?? {},
+				(exclude) => {
+					return PgSquasher.squashExclude(exclude);
+				},
+			);
 
 			return [
 				it[0],
@@ -872,6 +892,7 @@ export const squashPgScheme = (
 					uniqueConstraints: squashedUniqueConstraints,
 					policies: squashedPolicies,
 					checkConstraints: squashedChecksContraints,
+					excludeConstraints: squashedExcludeConstraints,
 					isRLSEnabled: it[1].isRLSEnabled ?? false,
 				},
 			];
