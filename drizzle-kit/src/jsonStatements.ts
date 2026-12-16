@@ -385,6 +385,20 @@ export interface JsonDeleteCheckConstraint {
 	schema?: string;
 }
 
+export interface JsonCreateExcludeConstraint {
+	type: 'create_exclude_constraint';
+	tableName: string;
+	data: string;
+	schema?: string;
+}
+
+export interface JsonDeleteExcludeConstraint {
+	type: 'delete_exclude_constraint';
+	tableName: string;
+	constraintName: string;
+	schema?: string;
+}
+
 export interface JsonCreateCompositePK {
 	type: 'create_composite_pk';
 	tableName: string;
@@ -928,6 +942,8 @@ export type JsonStatement =
 	| JsonCreateSqliteViewStatement
 	| JsonCreateCheckConstraint
 	| JsonDeleteCheckConstraint
+	| JsonCreateExcludeConstraint
+	| JsonDeleteExcludeConstraint
 	| JsonDropValueFromEnumStatement
 	| JsonIndRenamePolicyStatement
 	| JsonDropIndPolicyStatement
@@ -3323,6 +3339,32 @@ export const prepareDeleteCheckConstraint = (
 			schema,
 		} as JsonDeleteCheckConstraint;
 	});
+};
+
+export const prepareAddExcludeConstraint = (
+	tableName: string,
+	schema: string,
+	excludes: Record<string, string>,
+): JsonCreateExcludeConstraint[] => {
+	return Object.values(excludes).map((it) => ({
+		type: 'create_exclude_constraint',
+		tableName,
+		data: it,
+		schema,
+	}));
+};
+
+export const prepareDeleteExcludeConstraint = (
+	tableName: string,
+	schema: string,
+	excludes: Record<string, string>,
+): JsonDeleteExcludeConstraint[] => {
+	return Object.values(excludes).map((it) => ({
+		type: 'delete_exclude_constraint',
+		tableName,
+		constraintName: PgSquasher.unsquashExclude(it).name,
+		schema,
+	}));
 };
 
 // add create table changes
