@@ -3446,7 +3446,9 @@ class PgAlterForeignKeyConvertor extends Convertor {
 			? `"${statement.schema}"."${oldFk.tableFrom}"`
 			: `"${oldFk.tableFrom}"`;
 
-		let sql = `ALTER TABLE ${tableNameWithSchema} DROP CONSTRAINT "${oldFk.name}";\n`;
+		// IF EXISTS: dropping the table the old key points to (DROP TABLE ... CASCADE, earlier in the migration) already
+		// removed it.
+		let sql = `ALTER TABLE ${tableNameWithSchema} DROP CONSTRAINT IF EXISTS "${oldFk.name}";\n`;
 
 		const onDeleteStatement = newFk.onDelete
 			? ` ON DELETE ${newFk.onDelete}`
@@ -3489,7 +3491,9 @@ class PgDeleteForeignKeyConvertor extends Convertor {
 			? `"${statement.schema}"."${tableFrom}"`
 			: `"${tableFrom}"`;
 
-		return `ALTER TABLE ${tableNameWithSchema} DROP CONSTRAINT "${name}";\n`;
+		// IF EXISTS: table drops come first in a migration and are CASCADE, so dropping the table this key points to has
+		// already removed it.
+		return `ALTER TABLE ${tableNameWithSchema} DROP CONSTRAINT IF EXISTS "${name}";\n`;
 	}
 }
 
